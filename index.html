@@ -86,7 +86,16 @@
     font-weight:700;
   }
 
-  /* ---- Person switcher ---- */
+  .owner-bar{
+    position:sticky;top:0;z-index:5;
+    background:var(--stone);
+    padding:0.7rem 0 0.5rem;
+    font-family:var(--sans);
+    font-weight:700;
+    font-size:1.05rem;
+    color:var(--ink);
+  }
+  /* ---- Person switcher (unused since 12 Nov 2026) ---- */
   .switcher{
     position:sticky;top:0;z-index:5;
     display:flex;gap:0.5rem;
@@ -668,7 +677,7 @@
   "use strict";
 
   var STORAGE_KEY = "dryland-tracker-v1";
-  var BUILD = "12 Oct 2026 a";
+  var BUILD = "12 Nov 2026 a";
   var CORRUPT_KEY = "dryland-tracker-v1-corrupt";
   var DRAFT_KEY = "dryland-tracker-v1-draft";
   var DAY_ORDER = ["A","B","C"];
@@ -861,8 +870,22 @@
   var store = loadStore();
   var downloadsAPI = null;
 
+  /* One person per phone (12 Nov 2026). Asked once, then remembered on this
+     device; there is no switch between people in the app. */
+  var PERSON_KEY = "dryland-tracker-v1-person";
+  function devicePerson(){
+    try {
+      var p = localStorage.getItem(PERSON_KEY);
+      if (p === "lewis" || p === "andrea") return p;
+    } catch(e){}
+    return null;
+  }
+  function setDevicePerson(p){
+    try { localStorage.setItem(PERSON_KEY, p); } catch(e){}
+  }
+
   var ui = {
-    person: "lewis",
+    person: devicePerson(),
     view: "log",
     draft: null,
     pendingConfirm: null,
@@ -978,10 +1001,12 @@
     sessions.sort(function(a,b){ return b.date.localeCompare(a.date); });
     for (var i=0;i<sessions.length;i++){
       var entry = sessions[i].entries.find(function(e){ return e.exercise === exId; });
-      if (entry) return entry;
+      if (entry) return { entry: entry, date: sessions[i].date };
     }
     return null;
   }
+  /* The day the main lifts changed from a ramp to straight sets. */
+  var STRAIGHT_SETS_FROM = "2026-10-12";
   function exMode(ex){ return (ex && ex.mode) || "weight"; }
   function defaultSets(ex){
     var out = [];
@@ -995,10 +1020,11 @@
      ramped session, start the 3 sets about 10% under the old top set; after
      that, prefill simply repeats last time. */
   function prefillSets(person, day, ex){
-    var prev = findLastEntry(person, day, ex.id);
-    if (!prev) return defaultSets(ex);
+    var found = findLastEntry(person, day, ex.id);
+    if (!found) return defaultSets(ex);
+    var prev = found.entry;
     var sets = prev.sets.map(function(s){ return { weight:s.weight, reps:s.reps }; });
-    if (ex.straight && sets.length){
+    if (ex.straight && sets.length && found.date < STRAIGHT_SETS_FROM){
       var weights = sets.map(function(s){ return s.weight; });
       var top = Math.max.apply(null, weights);
       var ramped = weights.some(function(w){ return w !== top; });
@@ -1267,11 +1293,19 @@
     });
   }
 
-  function renderPersonSwitcher(){
-    return '<div class="switcher">'
-      + '<button class="switch-btn ' + (ui.person==="lewis"?"active":"") + '" data-action="switch-person" data-person="lewis">Lewis</button>'
-      + '<button class="switch-btn ' + (ui.person==="andrea"?"active":"") + '" data-action="switch-person" data-person="andrea">Andrea</button>'
-      + '</div>';
+  function personLabel(p){ return p === "andrea" ? "Andrea" : "Lewis"; }
+  function renderOwner(){
+    return '<div class="owner-bar">' + personLabel(ui.person) + '&#39;s training</div>';
+  }
+  function renderChooser(){
+    var l = store.profiles.lewis.sessions.length, a = store.profiles.andrea.sessions.length;
+    return '<main class="content"><div class="card"><h2>Whose app is this?</h2>'
+      + '<p class="soft">Asked once. After this, the app on this phone only ever shows that person.</p>'
+      + '<button class="btn primary big" data-action="choose-person" data-person="lewis">Lewis</button>'
+      + '<p class="soft small">' + l + ' session' + (l===1?'':'s') + ' already on this phone</p>'
+      + '<button class="btn primary big" data-action="choose-person" data-person="andrea">Andrea</button>'
+      + '<p class="soft small">' + a + ' session' + (a===1?'':'s') + ' already on this phone</p>'
+      + '</div></main>';
   }
   function renderTabs(){
     var tabs = [["log","Log"],["history","History"],["dashboard","Dashboard"],["plan","Plan"],["backup","Backup"]];
@@ -1742,9 +1776,14 @@
 
   /* ---------------- top-level render ---------------- */
   function render(){
-    saveDraft();
     var root = document.getElementById("app");
-    root.innerHTML = renderPersonSwitcher() + renderTabs()
+    if (!ui.person){
+      root.innerHTML = renderChooser()
+        + '<footer class="note"><span class="build-stamp">Version ' + BUILD + '</span></footer>';
+      return;
+    }
+    saveDraft();
+    root.innerHTML = renderOwner() + renderTabs()
       + '<main class="content">' + (
         ui.view === "log" ? renderLog() :
         ui.view === "history" ? renderHistory() :
@@ -2100,18 +2139,12 @@
     if (!btn) return;
     var action = btn.dataset.action;
 
-    if (action === "switch-person"){
+    if (action === "choose-person"){
       var p = btn.dataset.person;
-      if (p === ui.person) return;
-      if (ui.draft){
-        ui.pendingConfirm = { type:"switch-person", person:p };
-        render();
-        return;
-      }
+      if (p !== "lewis" && p !== "andrea") return;
+      setDevicePerson(p);
       ui.person = p;
       ui.view = "log";
-      ui.pendingConfirm = null;
-      ui.saveConfirmation = null;
       render();
       return;
     }
@@ -2241,11 +2274,6 @@
         var idx = list.findIndex(function(s){ return s.id === pc.id; });
         if (idx >= 0) list.splice(idx, 1);
         saveStore();
-      } else if (pc.type === "switch-person"){
-        ui.draft = null;
-        ui.person = pc.person;
-        ui.view = "log";
-        ui.saveConfirmation = null;
       }
       render();
       return;
@@ -2378,7 +2406,6 @@
   (function restoreDraft(){
     var saved = loadSavedDraft();
     if (!saved) return;
-    ui.person = saved.person;
     ui.draft = saved.draft;
     ui.view = "log";
     ui.resumed = true;
