@@ -677,7 +677,7 @@
   "use strict";
 
   var STORAGE_KEY = "dryland-tracker-v1";
-  var BUILD = "12 Nov 2026 a";
+  var BUILD = "12 Nov 2026 b";
   var CORRUPT_KEY = "dryland-tracker-v1-corrupt";
   var DRAFT_KEY = "dryland-tracker-v1-draft";
   var DAY_ORDER = ["A","B","C"];
@@ -961,7 +961,31 @@
      The in-progress session is written to its own localStorage key on every
      change, so closing the app mid-session loses nothing. Cleared the moment
      the session is saved into the log or discarded. */
+  /* A started session is in the log from the start and is kept up to date on
+     every change, so forgetting to press Save cannot lose it. Discard takes it
+     out again (or, for an edit of an older session, puts the original back). */
+  function fileDraftInLog(){
+    if (!ui.draft || !ui.person) return;
+    if (!ui.draft.id) ui.draft.id = genId();
+    var session = draftToSession(ui.draft);
+    var list = personSessions(ui.person);
+    var idx = list.findIndex(function(x){ return x.id === session.id; });
+    if (idx >= 0) list[idx] = session; else list.push(session);
+    saveStore();
+  }
+  function unfileDraft(){
+    if (!ui.draft || !ui.draft.id || !ui.person) return;
+    var list = personSessions(ui.person);
+    var idx = list.findIndex(function(x){ return x.id === ui.draft.id; });
+    if (ui.draft.original){
+      if (idx >= 0) list[idx] = ui.draft.original; else list.push(ui.draft.original);
+    } else if (idx >= 0){
+      list.splice(idx, 1);
+    }
+    saveStore();
+  }
   function saveDraft(){
+    fileDraftInLog();
     try{
       if (ui.draft){
         ui.draftSavedAt = new Date();
@@ -997,7 +1021,8 @@
 
   /* ---------------- draft logic ---------------- */
   function findLastEntry(person, day, exId){
-    var sessions = personSessions(person).filter(function(s){ return s.day === day; });
+    var current = ui.draft && ui.draft.id;
+    var sessions = personSessions(person).filter(function(s){ return s.day === day && s.id !== current; });
     sessions.sort(function(a,b){ return b.date.localeCompare(a.date); });
     for (var i=0;i<sessions.length;i++){
       var entry = sessions[i].entries.find(function(e){ return e.exercise === exId; });
@@ -1326,6 +1351,9 @@
 
   function renderStartForm(){
     var person = ui.person;
+    var filedNote = ui.autoFiled
+      ? '<div class="msg success">Your unfinished session from ' + esc(fmtDate(ui.autoFiled)) + ' was kept in your log. You can change it in History.</div>'
+      : '';
     var sessions = personSessions(person);
     var last = sessions.slice().sort(function(a,b){ return b.date.localeCompare(a.date); })[0];
     var suggestedDay = nextDay(last && last.day);
@@ -1337,6 +1365,7 @@
     }).join("");
     return '<div class="card">'
       + '<h2>Start a session</h2>'
+      + filedNote
       + '<p class="soft">' + esc(lastLine) + '</p>'
       + '<div class="field-row">'
       + '<label>Date<input type="date" id="new-session-date" value="' + todayISO() + '"></label>'
@@ -1456,8 +1485,8 @@
     var lead = ui.resumed
       ? "Picked up where you left off. "
       : "";
-    return '<p class="soft small">' + lead + 'Saved automatically on this device at '
-      + t + '. Closing the app will not lose it. Press Save session when you are done to file it in the log.</p>';
+    return '<p class="soft small">' + lead + 'Already in your log, saved as you go (last at '
+      + t + '). Press Save session when you are done. Discard is the only way to remove it.</p>';
   }
 
   function renderDraftEditor(){
@@ -1466,7 +1495,7 @@
     var exCards = draft.items.map(function(it, idx){ return renderExerciseCard(idx); }).join("");
     var discardBlock;
     if (ui.pendingConfirm && ui.pendingConfirm.type === "discard-draft"){
-      discardBlock = '<div class="confirm-row"><span>Discard this session?</span>'
+      discardBlock = '<div class="confirm-row"><span>' + (ui.draft.original ? 'Discard these changes?' : 'Discard this session? It comes out of your log.') + '</span>'
         + '<button class="btn danger" data-action="confirm-yes">Yes, discard</button>'
         + '<button class="btn ghost" data-action="confirm-no">Cancel</button></div>';
     } else {
@@ -2164,6 +2193,7 @@
       var day = (dayEl && dayEl.value) ? dayEl.value : "A";
       ui.draft = buildDraftForDay(ui.person, day, date);
       ui.resumed = false;
+      ui.autoFiled = null;
       render();
       return;
     }
@@ -2255,6 +2285,7 @@
       var sess = personSessions(ui.person).find(function(s){ return s.id === btn.dataset.id; });
       if (sess){
         ui.draft = sessionToDraft(sess);
+        ui.draft.original = JSON.parse(JSON.stringify(sess));
         ui.resumed = false;
         ui.view = "log";
         render();
@@ -2267,6 +2298,7 @@
       ui.pendingConfirm = null;
       if (!pc) { render(); return; }
       if (pc.type === "discard-draft"){
+        unfileDraft();
         ui.draft = null;
         ui.resumed = false;
       } else if (pc.type === "delete-session"){
@@ -2409,6 +2441,18 @@
     ui.draft = saved.draft;
     ui.view = "log";
     ui.resumed = true;
+    var sameDay = false;
+    if (saved.savedAt){
+      var sd = new Date(saved.savedAt);
+      sameDay = !isNaN(sd.getTime()) && (sd.getFullYear()+"-"+pad2(sd.getMonth()+1)+"-"+pad2(sd.getDate())) === todayISO();
+    }
+    if (ui.person && !sameDay){
+      fileDraftInLog();
+      ui.autoFiled = ui.draft.date;
+      ui.draft = null;
+      ui.resumed = false;
+      try { localStorage.removeItem(DRAFT_KEY); } catch(e){}
+    }
   })();
 
   render();
