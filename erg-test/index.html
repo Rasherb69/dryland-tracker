@@ -604,6 +604,20 @@
   .erg-zone-line{stroke:var(--ink-soft);stroke-width:0.6;stroke-dasharray:2 3;opacity:0.7;}
   .erg-cross{stroke:var(--buoy);stroke-width:1;}
   .erg-ax{font-family:var(--mono);font-size:9px;fill:var(--ink-soft);}
+  .erg-plan{display:flex;flex-direction:column;gap:0.5rem;padding:0.7rem 0;border-top:1px dashed var(--line);}
+  .erg-plan:first-of-type{border-top:none;}
+  .erg-plan-head{display:flex;justify-content:space-between;align-items:baseline;gap:0.5rem;flex-wrap:wrap;}
+  .erg-plan-head .date{font-weight:700;font-size:0.92rem;}
+  .erg-plan-work{font-family:var(--mono);color:var(--teal);font-weight:700;font-size:0.9rem;}
+  .erg-plan-target{font-size:0.9rem;}
+  .erg-plan-band{font-family:var(--mono);font-weight:700;font-variant-numeric:tabular-nums;}
+  a.btn{display:inline-flex;align-items:center;justify-content:center;text-decoration:none;}
+  .erg-plan-open{flex:1;}
+  #erg-plans a:not(.btn){color:var(--teal);}
+  .erg-plan-remove{align-self:flex-start;background:none;border:none;padding:0.3rem 0;min-height:32px;color:var(--ink-soft);font-family:var(--sans);font-size:0.8rem;text-decoration:underline;cursor:pointer;}
+  .erg-plan-form{display:flex;flex-direction:column;gap:0.6rem;padding-top:0.4rem;}
+  .erg-plan-form label{display:flex;flex-direction:column;gap:0.3rem;font-size:0.78rem;color:var(--ink-soft);}
+  .erg-plan-input{min-height:44px;border-radius:8px;border:1px solid var(--line);background:var(--surface-soft);color:var(--ink);font-family:var(--sans);font-size:16px;padding:0 0.6rem;width:100%;}
   .erg-ax-title{font-family:var(--sans);font-size:10px;font-weight:700;fill:var(--ink);}
 </style>
 
@@ -721,7 +735,7 @@
   "use strict";
 
   var STORAGE_KEY = "dryland-tracker-v1";
-  var BUILD = "28 Nov 2026 a, TEST COPY";
+  var BUILD = "28 Nov 2026 b, TEST COPY";
   var CORRUPT_KEY = "dryland-tracker-v1-corrupt";
   var DRAFT_KEY = "dryland-tracker-v1-draft";
   var DAY_ORDER = ["A","B","C"];
@@ -1883,7 +1897,7 @@
   function lsJSON(k){ var r = lsGet(k); if (!r) return null; try { return JSON.parse(r); } catch(e){ return null; } }
 
   var erg = { busy:false, msg:null, open:null, shown:ERG_PAGE, mem:{}, strokeBusy:null, strokeMsg:null,
-    showSettings:false, confirmForget:false };
+    showSettings:false, confirmForget:false, planForm:false, planDraft:null, planMsg:null, confirmPlan:null };
   var ergChart = null;
 
   function ergCode(){ var c = lsGet(ERG_CODE_KEY); return c ? c : null; }
@@ -2226,6 +2240,88 @@
     return out + '</div>';
   }
 
+  /* ---- planned sessions (Lewis's ruling, 28 Nov 2026 18:13) ----
+     A plan is the day's workout as written plus its target band. The workout itself,
+     with its target stroke rates, is built in ErgData and shared as a link; pasting
+     that link here gives a one-tap "Open in ErgData". ErgData's pages cannot be read
+     from another site, so the workout text is typed, never fetched. Plans live in
+     their own key per person (not in a Backup), and anything older than 60 days is
+     dropped when a plan is saved. */
+  var ERG_PLANS_KEY = "dryland-erg-v1-plans";
+  var ERG_PLAN_KEEP_DAYS = 60;
+  function ergPlans(){ var p = lsJSON(ERG_PLANS_KEY + "-" + ui.person); return Array.isArray(p) ? p : []; }
+  function ergSavePlans(list){
+    var cut = new Date(); cut.setDate(cut.getDate() - ERG_PLAN_KEEP_DAYS);
+    var cutIso = cut.getFullYear() + "-" + pad2(cut.getMonth()+1) + "-" + pad2(cut.getDate());
+    return lsSet(ERG_PLANS_KEY + "-" + ui.person, JSON.stringify(list.filter(function(p){ return p.date >= cutIso; })));
+  }
+  /* Finds the share code in a pasted link, or in a whole pasted message that holds one. */
+  function ergShareCode(text){
+    var m = String(text || "").match(/https?:\/\/(?:workout|launch)\.ergdata\.com\/shared\/([A-Za-z0-9]{4,32})/i);
+    return m ? m[1] : null;
+  }
+  function ergPlanBand(zone){
+    var i = -1;
+    ERG_ZONES.forEach(function(z, k){ if (z.id === zone) i = k; });
+    if (i < 0) return "";
+    var b = ergZoneBounds(ergSettings());
+    if (!b) return '<span class="erg-plan-band">' + zone + '</span> <span class="soft small">(set your heart rates in Settings to see the numbers)</span>';
+    return '<span class="erg-plan-band">' + zone + (b[i].unconfirmed ? '*' : '') + ': ' + ergZoneRange(b, i) + ' bpm</span>';
+  }
+  function ergPlanRow(p, today){
+    var rowed = ergSessions().filter(function(s){ return ergIso(s) === p.date; });
+    var out = '<div class="erg-plan" data-plan="' + esc(p.id) + '">'
+      + '<div class="erg-plan-head"><span class="date">' + (p.date === today ? 'Today' : esc(fmtDate(p.date))) + '</span>'
+      + '<span class="erg-plan-work">' + esc(p.workout) + '</span></div>';
+    if (p.zone) out += '<div class="erg-plan-target">' + ergPlanBand(p.zone) + '</div>';
+    if (p.code){
+      out += '<div class="btn-row"><a class="btn primary erg-plan-open" href="https://launch.ergdata.com/shared/' + encodeURIComponent(p.code) + '" rel="noopener">Open in ErgData</a></div>'
+        + '<p class="soft small">Sets the workout and its target rates up in ErgData. <a href="https://workout.ergdata.com/shared/' + encodeURIComponent(p.code) + '" target="_blank" rel="noopener">See the workout</a></p>';
+    }
+    if (rowed.length){
+      var last = rowed[0];
+      out += '<button type="button" class="btn ghost" data-action="erg-open" data-id="' + last.id + '">Rowed: ' + esc(ergWorkout(last)) + ', open it</button>';
+    }
+    if (erg.confirmPlan === p.id){
+      out += '<div class="confirm-row"><span>Remove this plan?</span>'
+        + '<button class="btn danger" data-action="erg-plan-remove-yes" data-id="' + esc(p.id) + '">Yes, remove</button>'
+        + '<button class="btn ghost" data-action="erg-plan-remove-no">Cancel</button></div>';
+    } else {
+      out += '<button type="button" class="erg-plan-remove" data-action="erg-plan-remove" data-id="' + esc(p.id) + '">Remove plan</button>';
+    }
+    return out + '</div>';
+  }
+  function renderErgPlanForm(){
+    var d = erg.planDraft || { date: todayISO(), workout: "", zone: "", link: "" };
+    var opts = '<option value="">No band</option>' + ERG_ZONES.map(function(z){
+      return '<option value="' + z.id + '"' + (d.zone === z.id ? ' selected' : '') + '>' + z.id + '</option>';
+    }).join("");
+    return '<div class="erg-plan-form" id="erg-plan-form">'
+      + '<label>Date<input type="date" id="erg-plan-date" value="' + esc(d.date) + '"></label>'
+      + '<label>Workout<input type="text" id="erg-plan-workout" class="erg-plan-input" value="' + esc(d.workout) + '" placeholder="5 x 10:00 / 2:00r" autocomplete="off"></label>'
+      + '<label>Target band<select id="erg-plan-zone">' + opts + '</select></label>'
+      + '<label>ErgData link (optional)<input type="text" id="erg-plan-link" class="erg-plan-input" value="' + esc(d.link) + '" placeholder="Paste the shared link" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"></label>'
+      + '<p class="soft small">In ErgData, build the workout with its target rates, tap the share icon, and copy the link. A whole pasted message is fine.</p>'
+      + (erg.planMsg ? '<div class="msg warn">' + esc(erg.planMsg) + '</div>' : '')
+      + '<div class="btn-row"><button class="btn primary" data-action="erg-plan-save">Save plan</button>'
+      + '<button class="btn ghost" data-action="erg-plan-cancel">Cancel</button></div>'
+      + '</div>';
+  }
+  function renderErgPlans(){
+    var today = todayISO();
+    var list = ergPlans().filter(function(p){ return p.date >= today; })
+      .sort(function(a, b){ return a.date === b.date ? a.id.localeCompare(b.id) : a.date.localeCompare(b.date); });
+    var out = '<div class="card" id="erg-plans"><h2>Planned</h2>';
+    if (list.length) out += list.map(function(p){ return ergPlanRow(p, today); }).join("");
+    else if (!erg.planForm) out += '<p class="soft small">Nothing planned.</p>';
+    out += erg.planForm ? renderErgPlanForm() : '<button class="btn ghost" data-action="erg-plan-new">Plan a session</button>';
+    return out + '</div>';
+  }
+  function ergPlanDraftFromForm(){
+    function v(id){ var el = document.getElementById(id); return el ? el.value : ""; }
+    return { date: v("erg-plan-date"), workout: v("erg-plan-workout").trim(), zone: v("erg-plan-zone"), link: v("erg-plan-link").trim() };
+  }
+
   function renderErgList(){
     var c = ergCache(), list = ergSessions();
     var when = (c && c.lastFetch) ? new Date(c.lastFetch) : null;
@@ -2237,6 +2333,7 @@
       + '<p class="soft small">' + esc(whenText) + '. ' + list.length + ' session' + (list.length===1?'':'s') + ' on this phone.</p>'
       + (erg.msg ? '<div class="msg ' + erg.msg.type + '">' + esc(erg.msg.text) + '</div>' : '')
       + '</div>';
+    out += renderErgPlans();
     if (list.length){
       out += renderErgSummary(list);
       out += '<div class="card" id="erg-list">' + list.slice(0, erg.shown).map(ergSessionRow).join("")
@@ -2510,6 +2607,32 @@
         onPick: function(v){ ergSaveSetting(isRest ? "rest" : "max", v); render(); }
       });
       return;
+    }
+    if (action === "erg-plan-new"){ erg.planForm = true; erg.planDraft = null; erg.planMsg = null; render(); return; }
+    if (action === "erg-plan-cancel"){ erg.planForm = false; erg.planDraft = null; erg.planMsg = null; render(); return; }
+    if (action === "erg-plan-save"){
+      var d = ergPlanDraftFromForm();
+      var code = ergShareCode(d.link);
+      erg.planDraft = d;
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(d.date)) erg.planMsg = "Pick a date.";
+      else if (d.date < todayISO()) erg.planMsg = "That date has passed. Plans are for today or later.";
+      else if (!d.workout) erg.planMsg = "Write the workout, for example 5 x 10:00 / 2:00r.";
+      else if (d.link && !code) erg.planMsg = "That does not look like an ErgData link. It should hold workout.ergdata.com/shared/ followed by a short code.";
+      else {
+        var plans = ergPlans();
+        plans.push({ id: d.date + "-" + Date.now().toString(36), date: d.date, workout: d.workout.slice(0, 80), zone: d.zone, code: code });
+        if (!ergSavePlans(plans)){ erg.planMsg = "This phone would not save the plan."; render(); return; }
+        erg.planForm = false; erg.planDraft = null; erg.planMsg = null;
+      }
+      render();
+      return;
+    }
+    if (action === "erg-plan-remove"){ erg.confirmPlan = btn.dataset.id; render(); return; }
+    if (action === "erg-plan-remove-no"){ erg.confirmPlan = null; render(); return; }
+    if (action === "erg-plan-remove-yes"){
+      var gone = btn.dataset.id;
+      ergSavePlans(ergPlans().filter(function(p){ return p.id !== gone; }));
+      erg.confirmPlan = null; render(); return;
     }
     if (action === "erg-forget"){ erg.confirmForget = true; render(); return; }
     if (action === "erg-forget-no"){ erg.confirmForget = false; render(); return; }
