@@ -735,7 +735,7 @@
   "use strict";
 
   var STORAGE_KEY = "dryland-tracker-v1";
-  var BUILD = "28 Nov 2026 b, TEST COPY";
+  var BUILD = "28 Nov 2026 c, TEST COPY";
   var CORRUPT_KEY = "dryland-tracker-v1-corrupt";
   var DRAFT_KEY = "dryland-tracker-v1-draft";
   var DAY_ORDER = ["A","B","C"];
@@ -2275,8 +2275,10 @@
       + '<span class="erg-plan-work">' + esc(p.workout) + '</span></div>';
     if (p.zone) out += '<div class="erg-plan-target">' + ergPlanBand(p.zone) + '</div>';
     if (p.code){
-      out += '<div class="btn-row"><a class="btn primary erg-plan-open" href="https://launch.ergdata.com/shared/' + encodeURIComponent(p.code) + '" rel="noopener">Open in ErgData</a></div>'
-        + '<p class="soft small">Sets the workout and its target rates up in ErgData. <a href="https://workout.ergdata.com/shared/' + encodeURIComponent(p.code) + '" target="_blank" rel="noopener">See the workout</a></p>';
+      /* The same address the shared link itself carries (28 Nov 18:31: the launch.ergdata.com
+         form opened ErgData but it said the workout was not found). */
+      out += '<div class="btn-row"><a class="btn primary erg-plan-open" href="https://workout.ergdata.com/shared/' + encodeURIComponent(p.code) + '" rel="noopener">Open in ErgData</a></div>'
+        + '<p class="soft small">Sets the workout and its target rates up in ErgData.</p>';
     }
     if (rowed.length){
       var last = rowed[0];
