@@ -614,6 +614,8 @@
   a.btn{display:inline-flex;align-items:center;justify-content:center;text-decoration:none;}
   .erg-plan-open{flex:1;}
   #erg-plans a:not(.btn){color:var(--teal);}
+  .erg-drop-title{margin-top:1rem;}
+  #erg-drop .erg-plan:first-child{border-top:none;}
   .erg-plan-remove{align-self:flex-start;background:none;border:none;padding:0.3rem 0;min-height:32px;color:var(--ink-soft);font-family:var(--sans);font-size:0.8rem;text-decoration:underline;cursor:pointer;}
   .erg-plan-form{display:flex;flex-direction:column;gap:0.6rem;padding-top:0.4rem;}
   .erg-plan-form label{display:flex;flex-direction:column;gap:0.3rem;font-size:0.78rem;color:var(--ink-soft);}
@@ -735,7 +737,7 @@
   "use strict";
 
   var STORAGE_KEY = "dryland-tracker-v1";
-  var BUILD = "28 Nov 2026 c, TEST COPY";
+  var BUILD = "28 Nov 2026 d, TEST COPY";
   var CORRUPT_KEY = "dryland-tracker-v1-corrupt";
   var DRAFT_KEY = "dryland-tracker-v1-draft";
   var DAY_ORDER = ["A","B","C"];
@@ -1897,7 +1899,7 @@
   function lsJSON(k){ var r = lsGet(k); if (!r) return null; try { return JSON.parse(r); } catch(e){ return null; } }
 
   var erg = { busy:false, msg:null, open:null, shown:ERG_PAGE, mem:{}, strokeBusy:null, strokeMsg:null,
-    showSettings:false, confirmForget:false, planForm:false, planDraft:null, planMsg:null, confirmPlan:null };
+    showSettings:false, confirmForget:false, planForm:false, planDraft:null, planMsg:null, confirmPlan:null, dropBusy:false };
   var ergChart = null;
 
   function ergCode(){ var c = lsGet(ERG_CODE_KEY); return c ? c : null; }
@@ -2309,14 +2311,67 @@
       + '<button class="btn ghost" data-action="erg-plan-cancel">Cancel</button></div>'
       + '</div>';
   }
+  /* ---- the email drop (Lewis's ruling, 28 Nov 2026 18:55) ----
+     ErgData shares emailed to Lewis's inbox are picked up by the Mac mini and kept in a small
+     store; every Dryland phone reads the list here. It holds only the share code, the workout,
+     its target columns and when it arrived: no names, no addresses. Shown for 7 days, until
+     planned or hidden on this phone. */
+  var ERG_DROP_URL = "https://dryland-drop.highclickrate.workers.dev/sessions";
+  var ERG_DROP_KEY = "dryland-erg-v1-drop";
+  var ERG_DROP_HIDDEN_KEY = "dryland-erg-v1-drop-hidden";
+  var ERG_DROP_SHOW_DAYS = 7;
+  var ERG_DROP_EVERY_MS = 2 * 60 * 1000;
+  function ergDrop(){ var d = lsJSON(ERG_DROP_KEY); return (d && Array.isArray(d.sessions)) ? d : { fetched:0, sessions:[] }; }
+  function ergDropHidden(){ var h = lsJSON(ERG_DROP_HIDDEN_KEY + "-" + ui.person); return Array.isArray(h) ? h : []; }
+  function ergDropFetch(){
+    if (erg.dropBusy) return;
+    erg.dropBusy = true;
+    var done = false, timer = setTimeout(function(){ if (!done){ done = true; erg.dropBusy = false; } }, 15000);
+    fetch(ERG_DROP_URL, { cache:"no-store" }).then(function(r){ return r.ok ? r.json() : null; }).then(function(j){
+      if (done) return; done = true; clearTimeout(timer); erg.dropBusy = false;
+      if (!j || !Array.isArray(j.sessions)) return;
+      var clean = j.sessions.filter(function(x){ return x && /^[A-Za-z0-9]{4,32}$/.test(x.code || "") && !isNaN(Date.parse(x.received)); });
+      var before = JSON.stringify(ergDrop().sessions);
+      lsSet(ERG_DROP_KEY, JSON.stringify({ fetched: Date.now(), sessions: clean }));
+      if (JSON.stringify(clean) !== before && ui.view === "erg" && erg.open == null) render();
+    }).catch(function(){ if (!done){ done = true; clearTimeout(timer); erg.dropBusy = false; } });
+  }
+  function ergDropShown(){
+    var cut = Date.now() - ERG_DROP_SHOW_DAYS * 86400000;
+    var planned = {}, hidden = {};
+    ergPlans().forEach(function(p){ if (p.code) planned[p.code] = 1; });
+    ergDropHidden().forEach(function(c){ hidden[c] = 1; });
+    return ergDrop().sessions.filter(function(x){ return Date.parse(x.received) >= cut && !planned[x.code] && !hidden[x.code]; });
+  }
+  function ergDropWhen(iso){
+    var d = new Date(iso);
+    var day = d.getFullYear() + "-" + pad2(d.getMonth()+1) + "-" + pad2(d.getDate());
+    return (day === todayISO() ? "Today" : fmtDate(day)) + " " + pad2(d.getHours()) + ":" + pad2(d.getMinutes());
+  }
+  function ergDropRow(x){
+    return '<div class="erg-plan erg-drop" data-code="' + esc(x.code) + '">'
+      + '<div class="erg-plan-head"><span class="date">Shared ' + esc(ergDropWhen(x.received)) + '</span>'
+      + '<span class="erg-plan-work">' + esc(x.workout) + '</span></div>'
+      + (x.targets ? '<div class="soft small">' + esc(x.targets) + '</div>' : '')
+      + '<div class="btn-row"><a class="btn primary erg-plan-open" href="https://workout.ergdata.com/shared/' + encodeURIComponent(x.code) + '" rel="noopener">Open in ErgData</a>'
+      + '<button class="btn" data-action="erg-drop-plan" data-code="' + esc(x.code) + '">Plan it</button></div>'
+      + '<button type="button" class="erg-plan-remove" data-action="erg-drop-hide" data-code="' + esc(x.code) + '">Hide on this phone</button>'
+      + '</div>';
+  }
+
   function renderErgPlans(){
     var today = todayISO();
+    if (Date.now() - ergDrop().fetched > ERG_DROP_EVERY_MS) setTimeout(ergDropFetch, 0);
     var list = ergPlans().filter(function(p){ return p.date >= today; })
       .sort(function(a, b){ return a.date === b.date ? a.id.localeCompare(b.id) : a.date.localeCompare(b.date); });
+    var shared = ergDropShown();
     var out = '<div class="card" id="erg-plans"><h2>Planned</h2>';
     if (list.length) out += list.map(function(p){ return ergPlanRow(p, today); }).join("");
-    else if (!erg.planForm) out += '<p class="soft small">Nothing planned.</p>';
+    else if (!erg.planForm && !shared.length) out += '<p class="soft small">Nothing planned.</p>';
     out += erg.planForm ? renderErgPlanForm() : '<button class="btn ghost" data-action="erg-plan-new">Plan a session</button>';
+    if (shared.length){
+      out += '<h3 class="erg-drop-title">Shared sessions</h3><div id="erg-drop">' + shared.map(ergDropRow).join("") + '</div>';
+    }
     return out + '</div>';
   }
   function ergPlanDraftFromForm(){
@@ -2628,6 +2683,21 @@
       }
       render();
       return;
+    }
+    if (action === "erg-drop-plan"){
+      var x = ergDrop().sessions.filter(function(s){ return s.code === btn.dataset.code; })[0];
+      if (!x) return;
+      erg.planForm = true; erg.planMsg = null;
+      erg.planDraft = { date: todayISO(), workout: x.workout.slice(0, 80), zone: "", link: "https://workout.ergdata.com/shared/" + x.code };
+      render();
+      var f = document.getElementById("erg-plan-form");
+      if (f && f.scrollIntoView) f.scrollIntoView({ block:"center" });
+      return;
+    }
+    if (action === "erg-drop-hide"){
+      var h = ergDropHidden(); h.push(btn.dataset.code);
+      lsSet(ERG_DROP_HIDDEN_KEY + "-" + ui.person, JSON.stringify(h.slice(-100)));
+      render(); return;
     }
     if (action === "erg-plan-remove"){ erg.confirmPlan = btn.dataset.id; render(); return; }
     if (action === "erg-plan-remove-no"){ erg.confirmPlan = null; render(); return; }
